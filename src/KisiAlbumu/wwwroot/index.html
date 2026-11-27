@@ -18,8 +18,7 @@
   </header>
 
   <div id="offline" class="offline" role="alert" hidden>
-    <b>Uygulama kapalı görünüyor.</b> Sunucuya ulaşılamıyor; <code>Baslat.bat</code> penceresi kapanmış olabilir.
-    Baslat.bat'ı yeniden çalıştır, sonra bu sayfayı yenile.
+    <b>Uygulamanın arka planına ulaşılamıyor.</b> Uygulamayı kapatıp yeniden aç; sorun sürerse bilgisayarı yeniden başlat.
     <button class="btn small" onclick="location.reload()">Yenile</button>
   </div>
 
@@ -250,6 +249,10 @@
   </dialog>
 
   <div id="toasts" class="toasts" aria-live="polite"></div>
+
+  <div id="drop-overlay" class="drop-overlay" hidden>
+    <div><b>Klasörü bırak</b><br><span class="muted">Taranmak üzere seçilecek</span></div>
+  </div>
 
   <script src="app.js"></script>
 </body>

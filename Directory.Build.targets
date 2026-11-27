@@ -1,0 +1,10 @@
+<Project>
+  <!-- Depodaki tüm projelere (uygulama ve testler) uygulanır.
+       WebView2 paketi WPF sürümünü de ekliyor; biz yalnızca WinForms kullanıyoruz. Gereksiz WPF başvurusu
+       WindowsBase sürüm çakışması uyarısına (CI'da hata) yol açtığı için çıkarılır. -->
+  <Target Name="RemoveWebView2Wpf" BeforeTargets="ResolveAssemblyReferences">
+    <ItemGroup>
+      <Reference Remove="@(Reference)" Condition="'%(Filename)' == 'Microsoft.Web.WebView2.Wpf'" />
+    </ItemGroup>
+  </Target>
+</Project>

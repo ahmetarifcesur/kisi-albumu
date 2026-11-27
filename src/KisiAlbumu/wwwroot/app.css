@@ -229,6 +229,13 @@ dialog::backdrop { background: rgba(10, 14, 22, .6); }
 .toast.error { border-left-color: var(--danger); }
 .toast.success { border-left-color: var(--ok); }
 
+.drop-overlay {
+  position: fixed; inset: 0; z-index: 200; display: grid; place-items: center;
+  background: rgba(59, 111, 216, .18); border: 3px dashed var(--accent); pointer-events: none;
+}
+.drop-overlay > div { background: var(--panel); border-radius: var(--radius); padding: 22px 34px; text-align: center; font-size: 16px; box-shadow: 0 10px 40px rgba(0,0,0,.3); }
+kbd.hint { font-size: 11px; color: var(--muted); margin-left: 6px; }
+
 .empty { text-align: center; padding: 40px 10px; color: var(--muted); }
 
 @media (max-width: 720px) {

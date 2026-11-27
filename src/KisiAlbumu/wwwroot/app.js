@@ -46,7 +46,10 @@ async function api(path, opts = {}) {
   return data;
 }
 
-const OFFLINE_MSG = 'Uygulamanın sunucusuna ulaşılamıyor. Baslat.bat penceresi kapanmış olabilir: Baslat.bat\'ı yeniden çalıştır, sonra bu sayfayı yenile.';
+const IS_DESKTOP = !!(window.chrome && window.chrome.webview);
+const OFFLINE_MSG = IS_DESKTOP
+  ? 'Uygulamanın arka planına ulaşılamıyor. Uygulamayı kapatıp yeniden aç.'
+  : 'Uygulamanın sunucusuna ulaşılamıyor. Sunucu kapanmış olabilir; yeniden başlatıp bu sayfayı yenile.';
 
 function setOffline(off) {
   const bar = $('#offline');
@@ -807,6 +810,50 @@ $('#backups').addEventListener('click', e => {
     loadBackups();
   });
 });
+
+// ================= masaüstü: klasör açma, sürükle-bırak, kısayollar =================
+
+/** Pencere (C#) bu fonksiyonu çağırır: sürüklenen ya da komut satırından verilen klasör. */
+window.kisiAlbumu = {
+  openFolder(path) {
+    $('#scan-path').value = path;
+    showTab('scan');
+    $('#scan-path').scrollIntoView({ block: 'center' });
+    const btn = $('#scan-start');
+    toast(`Klasör seçildi: <b>${esc(path)}</b><br>Taramak için <b>Taramayı başlat</b>'a bas.`, 'success', 7000);
+    btn.focus();
+  },
+};
+
+let dragDepth = 0;
+const hasFiles = e => [...(e.dataTransfer?.types || [])].includes('Files');
+document.addEventListener('dragenter', e => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  if (dragDepth++ === 0 && IS_DESKTOP) $('#drop-overlay').hidden = false;
+});
+document.addEventListener('dragleave', e => {
+  if (!hasFiles(e)) return;
+  if (--dragDepth <= 0) { dragDepth = 0; $('#drop-overlay').hidden = true; }
+});
+document.addEventListener('dragover', e => { if (hasFiles(e)) e.preventDefault(); });
+document.addEventListener('drop', e => {
+  if (!hasFiles(e)) return;
+  e.preventDefault(); // sayfa dosyaya gitmesin
+  dragDepth = 0;
+  $('#drop-overlay').hidden = true;
+  if (IS_DESKTOP) window.chrome.webview.postMessageWithAdditionalObjects('drop', e.dataTransfer.files);
+  else toast('Sürükle-bırak yalnızca masaüstü uygulamasında çalışır. "Gözat…" ile klasör seç.', 'info');
+});
+
+// Ctrl+1…5: sekmeler arası geçiş.
+const TAB_KEYS = ['scan', 'people', 'photos', 'organize', 'backup'];
+document.addEventListener('keydown', e => {
+  if (!e.ctrlKey || e.altKey || e.shiftKey) return;
+  const n = Number(e.key);
+  if (n >= 1 && n <= TAB_KEYS.length) { e.preventDefault(); showTab(TAB_KEYS[n - 1]); }
+});
+$$('.tabs button').forEach((b, i) => { b.title = `Ctrl+${i + 1}`; });
 
 // ================= başlangıç =================
 (async function init() {
