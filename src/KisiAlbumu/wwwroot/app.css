@@ -69,6 +69,11 @@ kbd { border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 
 .folder-chip:hover { border-color: var(--accent); }
 .local-badge { color: var(--ok); font-size: 12px; white-space: nowrap; }
 
+.offline {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 10px 20px; background: var(--warn-bg); border-bottom: 1px solid var(--warn-border);
+  position: sticky; top: 51px; z-index: 21;
+}
 .jobbar {
   display: flex; align-items: center; gap: 12px; padding: 8px 20px;
   background: var(--accent-soft); border-bottom: 1px solid var(--border);

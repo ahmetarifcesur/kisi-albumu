@@ -30,12 +30,28 @@ async function api(path, opts = {}) {
     init.headers['Content-Type'] = 'application/json';
     init.body = JSON.stringify(opts.body);
   }
-  const res = await fetch('/api' + path, init);
+  let res;
+  try {
+    res = await fetch('/api' + path, init);
+  } catch {
+    // Sunucuya hiç ulaşılamadı (Baslat.bat penceresi kapandı ya da sayfa dosyadan açıldı).
+    setOffline(true);
+    throw new Error(OFFLINE_MSG);
+  }
+  setOffline(false);
   const text = await res.text();
   let data = null;
   if (text) { try { data = JSON.parse(text); } catch { data = text; } }
   if (!res.ok) throw new Error((data && (data.error || data.title)) || `İstek başarısız (${res.status})`);
   return data;
+}
+
+const OFFLINE_MSG = 'Uygulamanın sunucusuna ulaşılamıyor. Baslat.bat penceresi kapanmış olabilir: Baslat.bat\'ı yeniden çalıştır, sonra bu sayfayı yenile.';
+
+function setOffline(off) {
+  const bar = $('#offline');
+  if (bar.hidden === !off) return;
+  bar.hidden = !off;
 }
 
 function esc(s) {

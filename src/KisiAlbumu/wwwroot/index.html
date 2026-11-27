@@ -17,6 +17,12 @@
     <span class="local-badge" title="Hiçbir fotoğraf ya da veri bilgisayarından dışarı çıkmaz">● Çevrimdışı · yerel</span>
   </header>
 
+  <div id="offline" class="offline" role="alert" hidden>
+    <b>Uygulama kapalı görünüyor.</b> Sunucuya ulaşılamıyor; <code>Baslat.bat</code> penceresi kapanmış olabilir.
+    Baslat.bat'ı yeniden çalıştır, sonra bu sayfayı yenile.
+    <button class="btn small" onclick="location.reload()">Yenile</button>
+  </div>
+
   <div id="jobbar" class="jobbar" hidden>
     <div class="jobbar-text"><strong id="job-title"></strong> <span id="job-msg"></span></div>
     <div class="progress"><div id="job-progress"></div></div>
