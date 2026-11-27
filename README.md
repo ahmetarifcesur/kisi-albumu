@@ -1,5 +1,7 @@
 # Kişi Albümü
 
+[![CI](https://github.com/ahmetarifcesur/kisi-albumu/actions/workflows/ci.yml/badge.svg)](https://github.com/ahmetarifcesur/kisi-albumu/actions/workflows/ci.yml)
+
 Bir klasördeki fotoğrafları **içindeki kişilere göre** gruplayıp kişi kişi klasörleyen, klasörün yedeğini alabilen,
 **tamamen bilgisayarında çalışan** bir uygulama. Bulut yok, API yok, hesap yok. Fotoğrafların bilgisayarından hiç çıkmaz.
 
