@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kişi Albümü</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%233b6fd8'/><circle cx='16' cy='13' r='5' fill='white'/><path d='M7 26c1.5-5 5-7 9-7s7.5 2 9 7' fill='white'/></svg>">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg viewBox="0 0 32 32" width="26" height="26" aria-hidden="true"><rect width="32" height="32" rx="8" fill="var(--accent)"/><circle cx="16" cy="13" r="5" fill="#fff"/><path d="M7 26c1.5-5 5-7 9-7s7.5 2 9 7" fill="#fff"/></svg>
+      <span>Kişi Albümü</span>
+    </div>
+    <button id="current-folder" class="folder-chip" title="Klasör değiştir">Klasör seçilmedi</button>
+    <span class="local-badge" title="Hiçbir fotoğraf ya da veri bilgisayarından dışarı çıkmaz">● Çevrimdışı · yerel</span>
+  </header>
+
+  <div id="jobbar" class="jobbar" hidden>
+    <div class="jobbar-text"><strong id="job-title"></strong> <span id="job-msg"></span></div>
+    <div class="progress"><div id="job-progress"></div></div>
+    <span id="job-count" class="muted"></span>
+    <button id="job-cancel" class="btn small ghost">İptal</button>
+  </div>
+
+  <nav class="tabs" role="tablist">
+    <button data-tab="scan" class="active">1 · Klasör &amp; Tarama</button>
+    <button data-tab="people">2 · Kişiler <span id="people-badge" class="badge" hidden></span></button>
+    <button data-tab="photos">Fotoğraf Ara</button>
+    <button data-tab="organize">3 · Düzenle</button>
+    <button data-tab="backup">Yedekler</button>
+  </nav>
+
+  <main>
+    <!-- ============ TARAMA ============ -->
+    <section id="tab-scan" class="tab active">
+      <div id="models-card" class="card warn" hidden>
+        <h2>İlk kurulum: yüz tanıma modelleri</h2>
+        <p>Uygulama yüzleri bulmak ve tanımak için OpenCV'nin açık kaynak iki modelini kullanır
+          (YuNet ve SFace, toplam ~37 MB). Bunlar <b>yalnızca bir kez</b> indirilir; sonrasında uygulama
+          internet olmadan çalışır ve fotoğrafların hiçbir yere gönderilmez.</p>
+        <div class="row">
+          <button id="models-download" class="btn primary">Modelleri indir (~37 MB)</button>
+          <span class="muted">ya da dosyaları elle şu klasöre koy: <code id="models-dir"></code></span>
+        </div>
+        <ul id="models-list" class="plain muted"></ul>
+      </div>
+
+      <div class="card">
+        <h2>Fotoğraf klasörünü seç</h2>
+        <div class="row">
+          <input id="scan-path" class="grow" placeholder="Ör. C:\Users\...\Pictures\Tatil 2025" spellcheck="false">
+          <button id="scan-browse" class="btn">Gözat…</button>
+        </div>
+        <div class="row">
+          <label class="check"><input id="scan-recursive" type="checkbox" checked> Alt klasörleri de tara</label>
+          <span class="grow"></span>
+          <button id="scan-start" class="btn primary">Taramayı başlat</button>
+        </div>
+        <p class="muted small">Tarama fotoğraflara dokunmaz, sadece okur. Daha önce taranmış dosyalar atlanır; tekrar taramak hızlıdır.</p>
+      </div>
+
+      <div id="scan-result" class="card" hidden></div>
+
+      <div class="card">
+        <h2>Taranan klasörler</h2>
+        <div id="folders" class="folder-list"><p class="muted">Henüz klasör taranmadı.</p></div>
+      </div>
+
+      <div class="card subtle">
+        <h3>Nasıl çalışır?</h3>
+        <ol class="steps">
+          <li><b>Tara:</b> Her fotoğraftaki yüzler bulunur ve benzer yüzler otomatik olarak gruplanır.</li>
+          <li><b>Kişiler:</b> Gruplara isim ver; yanlış yüzleri çıkar, aynı kişinin iki grubunu birleştir.
+            İsim verdiğin kişiler başka klasörlerde de otomatik tanınır.</li>
+          <li><b>Düzenle:</b> Fotoğraflar her kişi için ayrı klasöre kopyalanır (ya da taşınır). Her işlem geri alınabilir.</li>
+          <li><b>Yedekle:</b> İstersen önce klasörün tam yedeğini al.</li>
+        </ol>
+      </div>
+    </section>
+
+    <!-- ============ KİŞİLER ============ -->
+    <section id="tab-people" class="tab">
+      <div id="people-list-view">
+        <div class="toolbar">
+          <div class="seg" id="people-filter">
+            <button data-f="all" class="active">Tümü</button>
+            <button data-f="named">İsimli</button>
+            <button data-f="unnamed">İsimsiz</button>
+          </div>
+          <label class="check"><input id="people-min2" type="checkbox" checked> Tek fotoğraflıkları gizle</label>
+          <label class="check"><input id="people-hidden" type="checkbox"> Gizlenenleri göster</label>
+          <span class="grow"></span>
+          <button id="people-recluster" class="btn ghost" title="Onaylamadığın yüzleri yeniden grupla">Yeniden grupla</button>
+        </div>
+        <p class="muted small">İpucu: kartın altındaki kutuya isim yazıp <kbd>Enter</kbd>'a bas. Aynı ismi iki gruba verirsen otomatik birleşirler.</p>
+        <div id="people-grid" class="people-grid"></div>
+      </div>
+
+      <div id="person-view" hidden>
+        <div class="toolbar">
+          <button id="person-back" class="btn ghost">← Kişiler</button>
+          <img id="person-cover" class="avatar" alt="">
+          <input id="person-name" class="name-input" placeholder="İsim ver…" maxlength="60">
+          <button id="person-save" class="btn primary">Kaydet</button>
+          <span class="grow"></span>
+          <button id="person-hide" class="btn ghost"></button>
+          <button id="person-merge" class="btn ghost">Başka kişiyle birleştir…</button>
+          <button id="person-forget" class="btn ghost danger">Unut</button>
+        </div>
+        <div class="toolbar sticky" id="selection-bar">
+          <span id="sel-count" class="muted">Yüzlere tıklayarak seç</span>
+          <button id="sel-all" class="btn small ghost">Tümünü seç</button>
+          <label class="check small"><input id="sort-suspect" type="checkbox"> Şüphelileri önce göster</label>
+          <span class="grow"></span>
+          <button id="sel-not" class="btn small" disabled>Bu kişi değil</button>
+          <button id="sel-move" class="btn small" disabled>Başka kişiye taşı…</button>
+        </div>
+        <div id="face-grid" class="face-grid"></div>
+      </div>
+    </section>
+
+    <!-- ============ FOTOĞRAF ARA ============ -->
+    <section id="tab-photos" class="tab">
+      <div class="card">
+        <h2>Kimin olduğu fotoğrafları göster?</h2>
+        <p class="muted small">Birden fazla kişi seçersen hepsinin <b>birlikte</b> olduğu fotoğraflar gelir.</p>
+        <div id="photo-people" class="chips"></div>
+        <div class="row">
+          <button id="photo-noface" class="btn ghost small">Kimsenin olmadığı fotoğraflar</button>
+        </div>
+      </div>
+      <p id="photo-count" class="muted"></p>
+      <div id="photo-grid" class="photo-grid"></div>
+    </section>
+
+    <!-- ============ DÜZENLE ============ -->
+    <section id="tab-organize" class="tab">
+      <div class="card">
+        <h2>Fotoğrafları kişilere göre klasörle</h2>
+        <div class="field">
+          <label>Hedef klasör</label>
+          <div class="row">
+            <input id="org-target" class="grow" spellcheck="false">
+            <button id="org-browse" class="btn">Gözat…</button>
+          </div>
+        </div>
+        <div class="grid2">
+          <div class="field">
+            <label>Yöntem</label>
+            <label class="radio"><input type="radio" name="org-mode" value="copy" checked> <span><b>Kopyala</b> — orijinaller yerinde kalır (önerilen)</span></label>
+            <label class="radio"><input type="radio" name="org-mode" value="move"> <span><b>Taşı</b> — orijinaller kişi klasörlerine taşınır</span></label>
+          </div>
+          <div class="field">
+            <label>Birden fazla kişinin olduğu fotoğraflar</label>
+            <label class="radio"><input type="radio" name="org-multi" value="each" checked> <span>Her kişinin klasörüne ayrı ayrı koy</span></label>
+            <label class="radio"><input type="radio" name="org-multi" value="group"> <span>"Birden Fazla Kişi" klasörüne koy</span></label>
+          </div>
+        </div>
+        <div class="field">
+          <label class="check"><input id="org-unnamed" type="checkbox"> İsimsiz grupları da dahil et ("İsimsiz Kişi 12" gibi klasörler)</label>
+          <label class="check"><input id="org-noface" type="checkbox" checked> Kimsenin olmadığı fotoğrafları "Kişi Yok" klasörüne koy</label>
+          <label class="check"><input id="org-backup" type="checkbox"> Başlamadan önce klasörün ZIP yedeğini al</label>
+        </div>
+        <details class="field">
+          <summary>Sadece belirli kişiler…</summary>
+          <p class="muted small">Hiçbirini seçmezsen herkes dahil edilir.</p>
+          <div id="org-people" class="chips"></div>
+        </details>
+        <div class="row">
+          <button id="org-preview" class="btn">Önizle</button>
+          <button id="org-run" class="btn primary">Düzenle</button>
+        </div>
+        <div id="org-preview-box" hidden></div>
+      </div>
+
+      <div class="card">
+        <h2>Geçmiş düzenlemeler</h2>
+        <div id="ops"><p class="muted">Henüz düzenleme yapılmadı.</p></div>
+      </div>
+    </section>
+
+    <!-- ============ YEDEKLER ============ -->
+    <section id="tab-backup" class="tab">
+      <div class="card">
+        <h2>Klasör yedeği al</h2>
+        <p class="muted small">Klasörün <b>tamamı</b> (resim olmayan dosyalar ve alt klasörler dahil) yedeklenir ve yedek sonradan doğrulanır.
+          En güvenlisi yedeği başka bir diske (harici disk, USB) almaktır.</p>
+        <div class="field">
+          <label>Yedeklenecek klasör</label>
+          <div class="row">
+            <input id="bk-source" class="grow" spellcheck="false">
+            <button id="bk-source-browse" class="btn">Gözat…</button>
+          </div>
+        </div>
+        <div class="field">
+          <label>Yedeğin konacağı yer</label>
+          <div class="row">
+            <input id="bk-target" class="grow" spellcheck="false">
+            <button id="bk-target-browse" class="btn">Gözat…</button>
+          </div>
+        </div>
+        <div class="field">
+          <label>Biçim</label>
+          <label class="radio"><input type="radio" name="bk-kind" value="zip" checked> <span><b>ZIP dosyası</b> — tek dosya, taşıması kolay</span></label>
+          <label class="radio"><input type="radio" name="bk-kind" value="folder"> <span><b>Klasör kopyası</b> — dosyalar doğrudan açılabilir</span></label>
+        </div>
+        <button id="bk-start" class="btn primary">Yedeği başlat</button>
+      </div>
+
+      <div class="card">
+        <h2>Yedekler</h2>
+        <div id="backups"><p class="muted">Henüz yedek yok.</p></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Fotoğraf önizleme -->
+  <dialog id="viewer" class="viewer">
+    <div class="viewer-head">
+      <strong id="viewer-name"></strong>
+      <span class="grow"></span>
+      <button id="viewer-reveal" class="btn small">Klasörde göster</button>
+      <button class="btn small ghost" data-close>Kapat ✕</button>
+    </div>
+    <div class="viewer-body"><div id="viewer-stage" class="stage"><img id="viewer-img" alt=""></div></div>
+  </dialog>
+
+  <!-- Kişi seçme -->
+  <dialog id="picker" class="picker">
+    <h3 id="picker-title">Kişi seç</h3>
+    <input id="picker-search" placeholder="Ara ya da yeni isim yaz…">
+    <div id="picker-list" class="picker-list"></div>
+    <div class="row end"><button class="btn ghost" data-close>Vazgeç</button></div>
+  </dialog>
+
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

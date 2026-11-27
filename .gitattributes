@@ -1,0 +1,5 @@
+# Satır sonlarını depoda tek biçimde (LF) tut; Windows'ta çalışırken git kendisi CRLF'ye çevirir.
+* text=auto
+*.bat text eol=crlf
+*.png binary
+*.jpg binary

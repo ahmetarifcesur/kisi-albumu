@@ -1,0 +1,12 @@
+bin/
+obj/
+*.user
+.vs/
+.vscode/
+TestResults/
+
+# Uygulama verisi depoya girmez (zaten %LOCALAPPDATA%\KisiAlbumu altında tutulur)
+*.db
+*.db-shm
+*.db-wal
+*.onnx
