@@ -30,6 +30,7 @@ builder.WebHost.UseUrls(url);
 builder.Logging.AddFilter("Microsoft.AspNetCore", LogLevel.Warning);
 
 builder.Services.AddSingleton<Db>();
+builder.Services.AddSingleton<SettingsService>();
 builder.Services.AddSingleton<ModelManager>();
 builder.Services.AddSingleton<JobRunner>();
 builder.Services.AddSingleton<ClusterService>();

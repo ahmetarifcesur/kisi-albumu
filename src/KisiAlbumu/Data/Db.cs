@@ -29,6 +29,28 @@ public sealed class Db(string path)
         using var conn = Open();
         conn.Execute("PRAGMA journal_mode=WAL;");
         conn.Execute(Schema);
+        Migrate(conn);
+    }
+
+    /// <summary>
+    /// Eski sürümlerle oluşturulmuş veritabanlarını günceller. Her adım "zaten yapıldıysa atla" mantığıyla
+    /// yazılır; böylece Init her açılışta güvenle tekrar çalışabilir.
+    /// </summary>
+    private static void Migrate(SqliteConnection conn)
+    {
+        // v2: yüz izinin hangi tanıma modeliyle üretildiği. Farklı modellerin izleri karşılaştırılamaz.
+        // İlk sürümde tek model (SFace) vardı, eski kayıtlar ona aittir.
+        AddColumnIfMissing(conn, "faces", "model", "TEXT NOT NULL DEFAULT 'sface'");
+        AddColumnIfMissing(conn, "person_refs", "model", "TEXT NOT NULL DEFAULT 'sface'");
+        conn.Execute("CREATE INDEX IF NOT EXISTS ix_faces_model ON faces(model);");
+        conn.Execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);");
+    }
+
+    private static void AddColumnIfMissing(SqliteConnection conn, string table, string column, string definition)
+    {
+        var exists = conn.Query<string>($"SELECT name FROM pragma_table_info('{table}')")
+            .Any(n => n.Equals(column, StringComparison.OrdinalIgnoreCase));
+        if (!exists) conn.Execute($"ALTER TABLE {table} ADD COLUMN {column} {definition};");
     }
 
     private const string Schema = """

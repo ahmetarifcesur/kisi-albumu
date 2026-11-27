@@ -155,8 +155,14 @@ function onJobFinished(j) {
   const r = j.result;
   switch (j.kind) {
     case 'models':
-      if (!j.error) toast('Modeller hazır. Artık klasör tarayabilirsin.', 'success');
+      if (!j.error) toast('Model indirildi.', 'success');
       loadStatus();
+      break;
+    case 'reembed':
+      if (r) toast(`${esc(r.model)} ile ${r.updated} yüz yeniden hesaplandı. ${r.cluster.matchedKnown} yüz bilinen kişilere eşlendi, ${r.cluster.newGroups} isimsiz grup oluştu.`
+        + (r.missing ? `<br><span class="muted">${r.missing} yüz (silinmiş/değişmiş fotoğraflarda) eski haliyle kaldı.</span>` : ''), 'success', 10000);
+      loadStatus();
+      if (state.person) loadPerson(state.person.id);
       break;
     case 'scan':
       if (r) {
@@ -204,7 +210,51 @@ async function loadStatus() {
     `<li>${m.present ? '✓' : '○'} ${esc(m.title)} — <code>${esc(m.fileName)}</code></li>`).join('');
   $('#scan-start').disabled = !s.modelsReady;
   if (!$('#bk-target').value) $('#bk-target').value = s.defaultBackupDir;
+  renderRecognizers(s);
 }
+
+function renderRecognizers(s) {
+  $('#recognizers').innerHTML = s.recognizers.map(r => {
+    const active = r.id === s.recognizer;
+    return `
+      <div class="rec ${active ? 'active' : ''}">
+        <div class="rec-title">${esc(r.title)} ${active ? '<span class="tag">Kullanılıyor</span>' : ''}</div>
+        <div class="muted small">${esc(r.description)}</div>
+        <div class="actions">
+          ${r.downloaded
+            ? (active ? '<span class="ok small">✓ İndirildi</span>'
+                      : `<button class="btn small primary" data-use-rec="${r.id}">Bu modeli kullan</button><span class="ok small">✓ İndirildi</span>`)
+            : `<button class="btn small" data-dl-rec="${r.id}">İndir (${esc(r.size)})</button>`}
+        </div>
+      </div>`;
+  }).join('');
+  const box = $('#stale-box');
+  box.hidden = !s.staleFaces;
+  box.innerHTML = s.staleFaces
+    ? `${s.staleFaces} yüz henüz seçili modelle hesaplanmadı; bu yüzler gruplamaya katılmıyor.
+       <button class="btn small" id="reembed">Şimdi yeniden hesapla</button>`
+    : '';
+}
+
+$('#recognizers').addEventListener('click', e => {
+  const dl = e.target.closest('[data-dl-rec]');
+  const use = e.target.closest('[data-use-rec]');
+  if (dl) guard(async () => {
+    const r = state.status.recognizers.find(x => x.id === dl.dataset.dlRec);
+    if (r.id === 'arcface' && !confirm(`${r.title} indirilsin mi? (${r.size})\n\nKaynak: InsightFace (GitHub). Lisansı yalnızca ticari olmayan kullanıma izin verir; kişisel fotoğrafların için uygundur.\nİndirme bir kez yapılır, sonra internet gerekmez.`)) return;
+    await startJob('/models/download', { recognizer: r.id });
+  });
+  if (use) guard(async () => {
+    const r = state.status.recognizers.find(x => x.id === use.dataset.useRec);
+    if (!confirm(`${r.title} kullanılsın mı?\n\nTaranmış tüm yüzler yeni modelle yeniden hesaplanacak (fotoğraf sayısına göre birkaç dakika sürebilir). İsimlerin, birleştirmelerin ve "bu kişi değil" kararların korunur.`)) return;
+    const res = await api('/recognizer', { body: { recognizer: r.id } });
+    if (res && res.reembedding === false) { toast(`${r.title} seçildi.`, 'success'); loadStatus(); }
+    else { state.lastJob = { running: true }; renderJob(await api('/job')); }
+  });
+});
+$('#stale-box').addEventListener('click', e => {
+  if (e.target.id === 'reembed') guard(() => startJob('/reembed', {}));
+});
 
 $('#models-download').addEventListener('click', () => guard(() => startJob('/models/download', {})));
 

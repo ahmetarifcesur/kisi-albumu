@@ -8,19 +8,28 @@ public sealed record DetectedFace(
     float X, float Y, float W, float H, float Score, float[] Embedding, byte[] ThumbJpeg);
 
 /// <summary>
-/// Bir fotoğraftaki yüzleri bulur ve her yüz için 128 boyutlu bir "yüz izi" (embedding) çıkarır.
+/// Bir fotoğraftaki yüzleri bulur ve her yüz için seçili tanıma modeliyle bir "yüz izi" (embedding) çıkarır.
 /// Aynı kişinin yüz izleri birbirine yakındır (kosinüs benzerliği yüksek).
 /// Bu sınıf iş parçacığı güvenli DEĞİLDİR: her işçi kendi örneğini kullanmalı.
 /// </summary>
 public sealed class FaceEngine : IDisposable
 {
+    public RecognizerInfo Recognizer { get; }
+
     /// <summary>Yüz bulucunun çalıştığı kare boyutu. Fotoğraf buna sığacak şekilde küçültülür.</summary>
     public const int DetectSize = 960;
 
     /// <summary>Bundan küçük yüzler (orijinal piksel cinsinden) kalitesiz olduğu için atlanır.</summary>
     public const int MinFacePixels = 40;
 
-    // SFace'in beklediği 112x112 hizalanmış yüzde gözler, burun ve ağız köşelerinin standart yerleri.
+    /// <summary>
+    /// Yüz bulucunun güven eşiği. Ölçüm: gözlüklü yüzler ~0.83, gözlük + başörtüsü ~0.55; yüz olmayan arka plan
+    /// lekeleri ~0.60 civarında. 0.75, gözlüklü yüzleri güvenle yakalarken arka plan gürültüsünü dışarıda tutar.
+    /// </summary>
+    public const float DetectThreshold = 0.75f;
+
+    // 112x112 hizalanmış yüzde gözler, burun ve ağız köşelerinin standart yerleri
+    // (ArcFace şablonu; SFace de aynısını kullanır).
     private static readonly Point2f[] ReferenceLandmarks =
     [
         new(38.2946f, 51.6963f), new(73.5318f, 51.5014f), new(56.0252f, 71.7366f),
@@ -30,15 +39,17 @@ public sealed class FaceEngine : IDisposable
     private readonly FaceDetectorYN _detector;
     private readonly Net _recognizer;
 
-    public FaceEngine()
+    public FaceEngine(RecognizerInfo recognizer)
     {
+        Recognizer = recognizer;
         _detector = FaceDetectorYN.Create(ModelManager.Detector.Path, "", new Size(DetectSize, DetectSize),
-            scoreThreshold: 0.82f, nmsThreshold: 0.3f, topK: 500, Backend.OPENCV, Target.CPU);
-        _recognizer = CvDnn.ReadNetFromOnnx(ModelManager.Recognizer.Path)
-            ?? throw new InvalidOperationException("Yüz tanıma modeli yüklenemedi.");
+            scoreThreshold: DetectThreshold, nmsThreshold: 0.3f, topK: 500, Backend.OPENCV, Target.CPU);
+        _recognizer = CvDnn.ReadNetFromOnnx(recognizer.Model.Path)
+            ?? throw new InvalidOperationException($"{recognizer.Title} modeli yüklenemedi.");
     }
 
-    public List<DetectedFace> Analyze(Mat image)
+    /// <param name="withThumbs">false ise yüz küçük resmi üretilmez (yalnızca yeniden hesaplama için).</param>
+    public List<DetectedFace> Analyze(Mat image, bool withThumbs = true)
     {
         var result = new List<DetectedFace>();
         double scale = Math.Min(1.0, (double)DetectSize / Math.Max(image.Width, image.Height));
@@ -76,13 +87,14 @@ public sealed class FaceEngine : IDisposable
                 landmarks[k] = new Point2f(Get(4 + 2 * k), Get(5 + 2 * k));
 
             var embedding = Embed(image, landmarks);
-            var thumb = CropThumb(image, x, y, w, h);
+            var thumb = withThumbs ? CropThumb(image, x, y, w, h) : [];
             result.Add(new DetectedFace(x, y, w, h, score, embedding, thumb));
         }
         return result;
     }
 
-    private float[] Embed(Mat image, Point2f[] landmarks)
+    /// <summary>Verilen 5 noktaya (sağ göz, sol göz, burun, ağız sağ, ağız sol) göre hizalayıp yüz izini çıkarır.</summary>
+    public float[] Embed(Mat image, Point2f[] landmarks)
     {
         using var m = SimilarityTransform(landmarks, ReferenceLandmarks);
         using var aligned = new Mat();
@@ -99,10 +111,15 @@ public sealed class FaceEngine : IDisposable
 
     private float[] Forward(Mat aligned112)
     {
-        using var blob = CvDnn.BlobFromImage(aligned112, 1.0, new Size(112, 112), new Scalar(0, 0, 0), swapRB: true, crop: false);
+        // Her model girdiyi farklı ister: SFace ham 0-255, ArcFace (piksel-127.5)/127.5. İkisi de RGB.
+        var m = Recognizer.InputMean;
+        using var blob = CvDnn.BlobFromImage(aligned112, Recognizer.InputScale, new Size(112, 112),
+            new Scalar(m, m, m), swapRB: true, crop: false);
         _recognizer.SetInput(blob);
         using var output = _recognizer.Forward();
         var v = new float[output.Total()];
+        if (v.Length != Recognizer.Dimensions)
+            throw new InvalidOperationException($"{Recognizer.Title} beklenmeyen boyutta çıktı verdi: {v.Length}");
         Marshal.Copy(output.Data, v, 0, v.Length);
         return v;
     }

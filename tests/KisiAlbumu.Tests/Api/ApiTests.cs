@@ -116,6 +116,22 @@ public sealed class ApiTests : IClassFixture<WebApplicationFactory<Program>>
     }
 
     [Fact]
+    public async Task Durum_iki_tanima_modelini_listeler_ve_indirilmemis_modele_gecilemez()
+    {
+        var s = await _app.CreateClient().GetFromJsonAsync<JsonElement>("/api/status");
+        var ids = s.GetProperty("recognizers").EnumerateArray().Select(r => r.GetProperty("id").GetString()).ToList();
+        Assert.Equal(["sface", "arcface"], ids);
+        Assert.Equal("sface", s.GetProperty("recognizer").GetString());
+
+        var r = await Client().PostAsJsonAsync("/api/recognizer", new { recognizer = "arcface" });
+        Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
+        Assert.Contains("indir", (await r.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString());
+
+        var unknown = await Client().PostAsJsonAsync("/api/recognizer", new { recognizer = "yok" });
+        Assert.Equal(HttpStatusCode.BadRequest, unknown.StatusCode);
+    }
+
+    [Fact]
     public async Task Bos_klasor_yolu_ile_tarama_reddedilir()
     {
         var r = await Client().PostAsJsonAsync("/api/scan", new { path = "", recursive = true });

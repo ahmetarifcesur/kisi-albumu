@@ -11,23 +11,17 @@ namespace KisiAlbumu.Services;
 ///  2) Kalanlar birbirine benzerliklerine göre "İsimsiz" gruplara toplanır.
 /// Kullanıcının onayladığı yüzlere (confirmed=1) hiç dokunulmaz.
 /// </summary>
-public sealed class ClusterService(Db db)
+public sealed class ClusterService(Db db, SettingsService settings)
 {
-    /// <summary>Bilinen bir kişiye atamak için gereken en düşük benzerlik.</summary>
-    public const float MatchThreshold = 0.40f;
-
-    /// <summary>Bir yüzü bir grubun ortalamasına katmak için gereken en düşük benzerlik.</summary>
-    public const float ClusterThreshold = 0.42f;
-
-    /// <summary>Ortalamaları bu kadar benzeyen iki grup tek kişi sayılır.</summary>
-    public const float MergeThreshold = 0.55f;
+    // Benzerlik eşikleri (bilinen kişiye atama, gruba katma, grupları birleştirme) seçili tanıma
+    // modeline özeldir; bkz. Recognizers. Her modelin "aynı kişi" ölçeği farklıdır.
 
     public const int MaxRefsPerPerson = 60;
 
-    private sealed class Cluster
+    private sealed class Cluster(int dims)
     {
-        public float[] Sum = new float[128];
-        public float[] Centroid = new float[128];
+        public float[] Sum = new float[dims];
+        public float[] Centroid = new float[dims];
         public List<int> Members = [];
 
         public void Recompute()
@@ -41,17 +35,23 @@ public sealed class ClusterService(Db db)
         using var conn = db.Open();
         using var tx = conn.BeginTransaction();
 
-        conn.Execute("UPDATE faces SET person_id = NULL WHERE confirmed = 0", transaction: tx);
+        var rec = settings.Recognizer;
+        var m = rec.Id;
+        int dims = rec.Dimensions;
+
+        // Yalnızca seçili modelin yüz izleri karşılaştırılır. Başka bir modelle üretilmiş (henüz yeniden
+        // hesaplanmamış) yüzler olduğu gibi bırakılır.
+        conn.Execute("UPDATE faces SET person_id = NULL WHERE confirmed = 0 AND model = @m", new { m }, tx);
         DeleteEmptyUnnamed(conn, tx);
 
         var refsByPerson = conn.Query<(long PersonId, byte[] Embedding)>(
-                "SELECT person_id, embedding FROM person_refs", transaction: tx)
+                "SELECT person_id, embedding FROM person_refs WHERE model = @m", new { m }, tx)
             .GroupBy(r => r.PersonId)
             .Select(g => (PersonId: g.Key, Refs: g.Select(r => EmbeddingBlob.FromBytes(r.Embedding)).ToArray()))
             .ToList();
 
         var faces = conn.Query<(long Id, byte[] Embedding, double Score)>(
-                "SELECT id, embedding, score FROM faces WHERE confirmed = 0", transaction: tx)
+                "SELECT id, embedding, score FROM faces WHERE confirmed = 0 AND model = @m", new { m }, tx)
             .Select(f => (f.Id, Emb: EmbeddingBlob.FromBytes(f.Embedding), f.Score))
             .ToList();
 
@@ -75,7 +75,7 @@ public sealed class ClusterService(Db db)
                 s /= k;
                 if (s > best) { best = s; bestPerson = personId; }
             }
-            if (bestPerson != 0 && best >= MatchThreshold) assignments.Add((faces[i].Id, bestPerson));
+            if (bestPerson != 0 && best >= rec.MatchThreshold) assignments.Add((faces[i].Id, bestPerson));
             else unmatched.Add(i);
         }
 
@@ -85,13 +85,13 @@ public sealed class ClusterService(Db db)
         {
             var emb = faces[i].Emb;
             Cluster? target = null;
-            float best = ClusterThreshold;
+            float best = rec.ClusterThreshold;
             foreach (var c in clusters)
             {
                 var s = VectorMath.Dot(c.Centroid, emb);
                 if (s >= best) { best = s; target = c; }
             }
-            if (target is null) { target = new Cluster(); clusters.Add(target); }
+            if (target is null) { target = new Cluster(dims); clusters.Add(target); }
             target.Members.Add(i);
             VectorMath.AddTo(target.Sum, emb);
             target.Recompute();
@@ -101,7 +101,7 @@ public sealed class ClusterService(Db db)
         if (clusters.Count > 1)
         {
             var centroids = clusters.Select(c => c.Centroid).ToArray();
-            foreach (var c in clusters) { c.Members.Clear(); c.Sum = new float[128]; }
+            foreach (var c in clusters) { c.Members.Clear(); c.Sum = new float[dims]; }
             foreach (var i in unmatched)
             {
                 int bestIdx = 0;
@@ -126,7 +126,7 @@ public sealed class ClusterService(Db db)
             for (int a = 0; a < clusters.Count && !merged; a++)
             for (int b = a + 1; b < clusters.Count && !merged; b++)
             {
-                if (VectorMath.Dot(clusters[a].Centroid, clusters[b].Centroid) < MergeThreshold) continue;
+                if (VectorMath.Dot(clusters[a].Centroid, clusters[b].Centroid) < rec.MergeThreshold) continue;
                 clusters[a].Members.AddRange(clusters[b].Members);
                 VectorMath.AddTo(clusters[a].Sum, clusters[b].Sum);
                 clusters[a].Recompute();

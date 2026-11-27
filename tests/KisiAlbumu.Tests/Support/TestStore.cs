@@ -16,6 +16,7 @@ public sealed class TestStore : IDisposable
 {
     public string Root { get; } = Path.Combine(Path.GetTempPath(), $"kisialbumu-t-{Guid.NewGuid():N}");
     public Db Db { get; }
+    public SettingsService Settings { get; }
     public ClusterService Cluster { get; }
     public PeopleService People { get; }
     public ScanService Scans { get; }
@@ -29,9 +30,10 @@ public sealed class TestStore : IDisposable
         Directory.CreateDirectory(Root);
         Db = new Db(Path.Combine(Root, "test.db"));
         Db.Init();
-        Cluster = new ClusterService(Db);
-        People = new PeopleService(Db, Cluster);
-        Scans = new ScanService(Db, Cluster);
+        Settings = new SettingsService(Db);
+        Cluster = new ClusterService(Db, Settings);
+        People = new PeopleService(Db, Cluster, Settings);
+        Scans = new ScanService(Db, Cluster, Settings);
         Backups = new BackupService(Db);
         Organizer = new OrganizeService(Db, Scans, Backups);
     }
@@ -40,9 +42,9 @@ public sealed class TestStore : IDisposable
 
     // ---------- yapay yüz izleri ----------
 
-    public float[] RandomUnit()
+    public float[] RandomUnit(int dims = 128)
     {
-        var v = new float[128];
+        var v = new float[dims];
         for (int i = 0; i < v.Length; i++)
         {
             // Box-Muller ile normal dağılım: her yöne eşit olasılıklı rastgele bir yön.
@@ -55,8 +57,8 @@ public sealed class TestStore : IDisposable
     /// <summary>Taban vektöre gürültü ekler. 0.6 gürültüde aynı kişinin iki yüzü ~0.7 benzer çıkar.</summary>
     public float[] Variant(float[] identity, float noise = 0.6f)
     {
-        var r = RandomUnit();
-        var v = new float[128];
+        var r = RandomUnit(identity.Length);
+        var v = new float[identity.Length];
         for (int i = 0; i < v.Length; i++) v[i] = identity[i] + noise * r[i];
         return VectorMath.Normalize(v);
     }
@@ -83,14 +85,17 @@ public sealed class TestStore : IDisposable
             """, new { folderId, path, size = fi.Length, mtime = fi.LastWriteTimeUtc.Ticks, faceCount });
     }
 
-    public long AddFace(long photoId, float[] embedding, long? personId = null, bool confirmed = false, float w = 100)
+    /// <param name="model">Yüz izinin modeli; verilmezse boyuttan anlaşılır (512 → arcface, aksi halde sface).</param>
+    public long AddFace(long photoId, float[] embedding, long? personId = null, bool confirmed = false, float w = 100,
+        string? model = null)
     {
+        model ??= embedding.Length == 512 ? "arcface" : "sface";
         using var c = Open();
         c.Execute("UPDATE photos SET face_count = face_count + 1 WHERE id = @photoId AND face_count = 0", new { photoId });
         return c.ExecuteScalar<long>("""
-            INSERT INTO faces(photo_id, x, y, w, h, score, embedding, person_id, confirmed)
-            VALUES (@photoId, 10, 10, @w, @w, 0.95, @emb, @personId, @confirmed) RETURNING id
-            """, new { photoId, w, emb = EmbeddingBlob.ToBytes(embedding), personId, confirmed = confirmed ? 1 : 0 });
+            INSERT INTO faces(photo_id, x, y, w, h, score, embedding, person_id, confirmed, model)
+            VALUES (@photoId, 10, 10, @w, @w, 0.95, @emb, @personId, @confirmed, @model) RETURNING id
+            """, new { photoId, w, emb = EmbeddingBlob.ToBytes(embedding), personId, confirmed = confirmed ? 1 : 0, model });
     }
 
     public long AddPerson(string? name, bool hidden = false)

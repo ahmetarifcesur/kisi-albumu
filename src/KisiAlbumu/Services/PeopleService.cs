@@ -28,7 +28,7 @@ public sealed class FaceItem
 }
 
 /// <summary>Kişileri adlandırma, birleştirme, gizleme ve yüzleri kişiler arasında taşıma.</summary>
-public sealed partial class PeopleService(Db db, ClusterService cluster)
+public sealed partial class PeopleService(Db db, ClusterService cluster, SettingsService settings)
 {
     public List<PersonSummary> List(long? folderId)
     {
@@ -71,21 +71,23 @@ public sealed partial class PeopleService(Db db, ClusterService cluster)
     public List<FaceItem> Faces(long personId, long? folderId)
     {
         using var conn = db.Open();
-        var rows = conn.Query<(long Id, long PhotoId, long Confirmed, string Path, byte[] Embedding)>("""
-            SELECT f.id, f.photo_id, f.confirmed, ph.path, f.embedding
+        var rows = conn.Query<(long Id, long PhotoId, long Confirmed, string Path, byte[] Embedding, string Model)>("""
+            SELECT f.id, f.photo_id, f.confirmed, ph.path, f.embedding, f.model
             FROM faces f JOIN photos ph ON ph.id = f.photo_id
             WHERE f.person_id = @personId AND (@folderId IS NULL OR ph.folder_id = @folderId)
             """, new { personId, folderId }).ToList();
 
-        var embs = rows.Select(r => EmbeddingBlob.FromBytes(r.Embedding)).ToList();
-        var centroid = new float[128];
-        foreach (var e in embs) VectorMath.AddTo(centroid, e);
+        // Ortalama yalnızca seçili modelin izleriyle hesaplanır (farklı modellerin izleri karşılaştırılamaz).
+        var rec = settings.Recognizer;
+        var embs = rows.Select(r => r.Model == rec.Id ? EmbeddingBlob.FromBytes(r.Embedding) : null).ToList();
+        var centroid = new float[rec.Dimensions];
+        foreach (var e in embs) if (e is not null) VectorMath.AddTo(centroid, e);
         VectorMath.Normalize(centroid);
 
         return rows.Select((r, i) => new FaceItem
             {
                 Id = r.Id, PhotoId = r.PhotoId, Confirmed = r.Confirmed == 1, Path = r.Path,
-                Similarity = MathF.Round(VectorMath.Dot(centroid, embs[i]), 3),
+                Similarity = embs[i] is { } e ? MathF.Round(VectorMath.Dot(centroid, e), 3) : 0,
             })
             .OrderByDescending(f => f.Similarity)
             .ToList();
@@ -221,7 +223,7 @@ public sealed partial class PeopleService(Db db, ClusterService cluster)
     }
 
     /// <summary>Kişinin referans yüz izlerine ekler (kişi başı üst sınırla, en net yüzler önce).</summary>
-    private static void AddRefs(SqliteConnection conn, SqliteTransaction tx, long personId, long[] faceIds)
+    internal static void AddRefs(SqliteConnection conn, SqliteTransaction tx, long personId, long[] faceIds)
     {
         var have = conn.ExecuteScalar<int>("SELECT COUNT(*) FROM person_refs WHERE person_id = @personId", new { personId }, tx);
         var room = ClusterService.MaxRefsPerPerson - have;
@@ -231,8 +233,8 @@ public sealed partial class PeopleService(Db db, ClusterService cluster)
         {
             if (room <= 0) break;
             var added = conn.Execute("""
-                INSERT INTO person_refs(person_id, source_face_id, embedding)
-                SELECT @personId, f.id, f.embedding FROM faces f
+                INSERT INTO person_refs(person_id, source_face_id, embedding, model)
+                SELECT @personId, f.id, f.embedding, f.model FROM faces f
                 WHERE f.id IN @chunk
                   AND NOT EXISTS (SELECT 1 FROM person_refs r WHERE r.source_face_id = f.id)
                 ORDER BY f.score * f.w DESC

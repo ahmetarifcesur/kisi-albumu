@@ -25,7 +25,7 @@ public sealed class FolderInfo
 /// Klasördeki resimleri tarar. Daha önce taranmış ve değişmemiş dosyaları atlar (hızlı yeniden tarama),
 /// silinmiş dosyaların kayıtlarını temizler, yeni/değişmiş dosyalarda yüz bulur.
 /// </summary>
-public sealed class ScanService(Db db, ClusterService cluster)
+public sealed class ScanService(Db db, ClusterService cluster, SettingsService settings)
 {
     private sealed record WorkItem(string Path, long Size, long Mtime);
 
@@ -115,12 +115,13 @@ public sealed class ScanService(Db db, ClusterService cluster)
             Cv2.SetNumThreads(1); // paralelliği dosya düzeyinde yapıyoruz
             var queue = new ConcurrentQueue<WorkItem>(todo);
             var writeLock = new Lock();
-            int workers = Math.Clamp(Environment.ProcessorCount / 2, 1, 6);
+            var rec = settings.Recognizer;
+            int workers = Math.Clamp(Environment.ProcessorCount / 2, 1, rec.MaxWorkers);
             workers = Math.Min(workers, todo.Count);
 
             var tasks = Enumerable.Range(0, workers).Select(_ => Task.Factory.StartNew(() =>
             {
-                using var engine = new FaceEngine();
+                using var engine = new FaceEngine(rec);
                 while (!ctx.Token.IsCancellationRequested && queue.TryDequeue(out var item))
                 {
                     List<DetectedFace> faces = [];
@@ -140,7 +141,7 @@ public sealed class ScanService(Db db, ClusterService cluster)
 
                     lock (writeLock)
                     {
-                        SavePhoto(conn, folderId, item, w, h, faces, error);
+                        SavePhoto(conn, folderId, item, w, h, faces, error, rec.Id);
                         processed++;
                         faceTotal += faces.Count;
                         if (error is not null) { errors++; firstError ??= $"{Path.GetFileName(item.Path)}: {error}"; }
@@ -175,8 +176,112 @@ public sealed class ScanService(Db db, ClusterService cluster)
         };
     }
 
+    /// <summary>Seçili modelle üretilmemiş yüz sayısı (model değiştirildikten sonra yeniden hesaplanacaklar).</summary>
+    public int StaleFaceCount()
+    {
+        using var conn = db.Open();
+        return conn.ExecuteScalar<int>("SELECT COUNT(*) FROM faces WHERE model <> @Id", settings.Recognizer);
+    }
+
+    /// <summary>
+    /// Tanıma modeli değiştiğinde var olan yüzlerin izlerini yeni modelle yeniden hesaplar. Yüz kayıtları
+    /// (ve dolayısıyla isimler, onaylar, "bu kişi değil" kararları) AYNEN korunur; yalnızca iz değişir.
+    /// Her fotoğrafta yüzler yeniden bulunur ve kayıtlı yüzlerle kutu örtüşmesine (IoU) göre eşleştirilir.
+    /// </summary>
+    public async Task<object?> ReembedAsync(JobContext ctx)
+    {
+        var rec = settings.Recognizer;
+        if (!ModelManager.IsReady(rec)) throw new InvalidOperationException($"{rec.Title} modeli henüz indirilmedi.");
+        using var conn = db.Open();
+
+        var photos = conn.Query<(long Id, string Path)>("""
+            SELECT DISTINCT p.id, p.path FROM photos p JOIN faces f ON f.photo_id = p.id WHERE f.model <> @Id
+            """, rec).ToList();
+        var stored = conn.Query<(long Id, long PhotoId, double X, double Y, double W, double H)>(
+                "SELECT id, photo_id, x, y, w, h FROM faces WHERE model <> @Id", rec)
+            .GroupBy(f => f.PhotoId).ToDictionary(g => g.Key, g => g.ToList());
+
+        int done = 0, updated = 0, missing = 0;
+        ctx.Report(0, photos.Count, $"Yüzler {rec.Title} ile yeniden hesaplanıyor…");
+        Cv2.SetNumThreads(1);
+        var queue = new ConcurrentQueue<(long Id, string Path)>(photos);
+        var writeLock = new Lock();
+        int workers = Math.Min(Math.Clamp(Environment.ProcessorCount / 2, 1, rec.MaxWorkers), Math.Max(1, photos.Count));
+
+        var tasks = Enumerable.Range(0, workers).Select(_ => Task.Factory.StartNew(() =>
+        {
+            using var engine = new FaceEngine(rec);
+            while (!ctx.Token.IsCancellationRequested && queue.TryDequeue(out var photo))
+            {
+                List<DetectedFace> found = [];
+                try
+                {
+                    using var img = File.Exists(photo.Path) ? ImageIo.Load(photo.Path) : null;
+                    if (img is not null) found = engine.Analyze(img, withThumbs: false);
+                }
+                catch { /* okunamayan fotoğrafın yüzleri eski izleriyle kalır */ }
+
+                lock (writeLock)
+                {
+                    using var tx = conn.BeginTransaction();
+                    foreach (var face in stored[photo.Id])
+                    {
+                        var best = found.Select(d => (d, iou: IoU(face.X, face.Y, face.W, face.H, d)))
+                            .OrderByDescending(t => t.iou).FirstOrDefault();
+                        if (best.d is null || best.iou < 0.5) { missing++; continue; }
+                        conn.Execute("UPDATE faces SET embedding = @emb, model = @m WHERE id = @id",
+                            new { emb = EmbeddingBlob.ToBytes(best.d.Embedding), m = rec.Id, id = face.Id }, tx);
+                        updated++;
+                    }
+                    tx.Commit();
+                    ctx.Report(++done, photos.Count, Path.GetFileName(photo.Path));
+                }
+            }
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)).ToArray();
+        await Task.WhenAll(tasks);
+
+        // Referans izlerini yeni modele taşı: kaynak yüzü hâlâ duruyorsa onun yeni izini al,
+        // duramıyorsa (fotoğraf silinmiş) eski izi bırak; sonra onaylı yüzlerden boşlukları doldur.
+        ctx.Message("Kişilerin referansları güncelleniyor…");
+        using (var tx = conn.BeginTransaction())
+        {
+            conn.Execute("""
+                UPDATE person_refs
+                SET embedding = (SELECT f.embedding FROM faces f WHERE f.id = person_refs.source_face_id),
+                    model = @Id
+                WHERE model <> @Id
+                  AND EXISTS (SELECT 1 FROM faces f WHERE f.id = person_refs.source_face_id AND f.model = @Id)
+                """, rec, tx);
+            var dropped = conn.Execute("DELETE FROM person_refs WHERE model <> @Id", rec, tx);
+            foreach (var personId in conn.Query<long>(
+                         "SELECT DISTINCT person_id FROM faces WHERE confirmed = 1 AND person_id IS NOT NULL", transaction: tx).ToList())
+            {
+                var faceIds = conn.Query<long>(
+                    "SELECT id FROM faces WHERE person_id = @personId AND confirmed = 1 AND model = @m",
+                    new { personId, m = rec.Id }, tx).ToArray();
+                PeopleService.AddRefs(conn, tx, personId, faceIds);
+            }
+            tx.Commit();
+            ctx.Message($"{dropped} eski referans kaldırıldı.");
+        }
+
+        ctx.Message("Yüzler yeniden gruplanıyor…");
+        var clusterResult = cluster.Recluster();
+        ctx.Token.ThrowIfCancellationRequested();
+        return new { model = rec.Title, photos = photos.Count, updated, missing, cluster = clusterResult };
+    }
+
+    private static double IoU(double x, double y, double w, double h, DetectedFace d)
+    {
+        double ix = Math.Max(0, Math.Min(x + w, d.X + d.W) - Math.Max(x, d.X));
+        double iy = Math.Max(0, Math.Min(y + h, d.Y + d.H) - Math.Max(y, d.Y));
+        double inter = ix * iy;
+        double union = w * h + d.W * d.H - inter;
+        return union <= 0 ? 0 : inter / union;
+    }
+
     private static void SavePhoto(SqliteConnection conn, long folderId, WorkItem item, int w, int h,
-        List<DetectedFace> faces, string? error)
+        List<DetectedFace> faces, string? error, string model)
     {
         using var tx = conn.BeginTransaction();
         var photoId = conn.ExecuteScalar<long>("""
@@ -188,10 +293,10 @@ public sealed class ScanService(Db db, ClusterService cluster)
         foreach (var f in faces)
         {
             var faceId = conn.ExecuteScalar<long>("""
-                INSERT INTO faces(photo_id, x, y, w, h, score, embedding)
-                VALUES (@photoId, @X, @Y, @W, @H, @Score, @emb)
+                INSERT INTO faces(photo_id, x, y, w, h, score, embedding, model)
+                VALUES (@photoId, @X, @Y, @W, @H, @Score, @emb, @model)
                 RETURNING id
-                """, new { photoId, f.X, f.Y, f.W, f.H, f.Score, emb = EmbeddingBlob.ToBytes(f.Embedding) }, tx);
+                """, new { photoId, f.X, f.Y, f.W, f.H, f.Score, emb = EmbeddingBlob.ToBytes(f.Embedding), model }, tx);
             if (f.ThumbJpeg.Length > 0) File.WriteAllBytes(AppPaths.FaceThumb(faceId), f.ThumbJpeg);
         }
         tx.Commit();

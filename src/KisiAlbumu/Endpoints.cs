@@ -9,6 +9,7 @@ namespace KisiAlbumu;
 public static class Endpoints
 {
     public sealed record ScanRequest(string Path, bool Recursive = true);
+    public sealed record ModelRequest(string? Recognizer);
     public sealed record PickRequest(string? Initial, string? Title);
     public sealed record PathRequest(string Path);
     public sealed record RenameRequest(string? Name);
@@ -26,23 +27,53 @@ public static class Endpoints
         var api = app.MapGroup("/api");
 
         // ---- Genel durum, modeller, iş takibi ----
-        api.MapGet("/status", (ModelManager models, JobRunner jobs) => new
+        api.MapGet("/status", (SettingsService settings, ScanService scans, JobRunner jobs) =>
         {
-            modelsReady = models.Ready,
-            models = ModelManager.All.Select(m => new { m.Title, m.FileName, m.Present }),
-            modelsDir = AppPaths.Models,
-            dataDir = AppPaths.DataDir,
-            defaultBackupDir = AppPaths.DefaultBackupDir,
-            job = jobs.Current,
+            var active = settings.Recognizer;
+            return new
+            {
+                modelsReady = ModelManager.IsReady(active),
+                models = ModelManager.Required(active).Select(m => new { m.Title, m.FileName, m.Present, m.SizeText }),
+                recognizer = active.Id,
+                recognizers = Recognizers.All.Select(r => new
+                {
+                    r.Id, r.Title, r.Description, downloaded = r.Model.Present, size = r.Model.SizeText,
+                }),
+                staleFaces = scans.StaleFaceCount(),
+                modelsDir = AppPaths.Models,
+                dataDir = AppPaths.DataDir,
+                defaultBackupDir = AppPaths.DefaultBackupDir,
+                job = jobs.Current,
+            };
         });
 
-        api.MapPost("/models/download", (ModelManager models, JobRunner jobs) =>
-            Started(jobs.TryStart("models", "Modeller indiriliyor", async ctx =>
+        // Seçili modelin (ya da istenen modelin) eksik dosyalarını indirir.
+        api.MapPost("/models/download", (ModelRequest? req, ModelManager models, SettingsService settings, JobRunner jobs) =>
+        {
+            var rec = req?.Recognizer is { } id ? Recognizers.Get(id) : settings.Recognizer;
+            return Started(jobs.TryStart("models", $"{rec.Title} indiriliyor", async ctx =>
             {
                 ctx.UseBytes();
-                await models.DownloadMissingAsync((d, t, m) => ctx.Report(d, t, m), ctx.Token);
-                return new { ready = models.Ready };
-            }, out var err), err));
+                await models.DownloadAsync(ModelManager.Required(rec), (d, t, m) => ctx.Report(d, t, m), ctx.Token);
+                return new { ready = ModelManager.IsReady(rec), recognizer = rec.Id };
+            }, out var err), err);
+        });
+
+        // Tanıma modelini değiştirir ve var olan yüzleri yeni modelle yeniden hesaplamaya başlar.
+        api.MapPost("/recognizer", (ModelRequest req, SettingsService settings, ScanService scans, JobRunner jobs) =>
+        {
+            var rec = Recognizers.All.FirstOrDefault(r => r.Id == req.Recognizer);
+            if (rec is null) return Results.BadRequest(new { error = "Bilinmeyen model." });
+            if (!ModelManager.IsReady(rec)) return Results.BadRequest(new { error = $"Önce {rec.Title} modelini indir." });
+            if (jobs.IsBusy) return Results.Conflict(new { error = "Bir iş çalışırken model değiştirilemez." });
+            settings.SetRecognizer(rec);
+            if (scans.StaleFaceCount() == 0) return Results.Ok(new { reembedding = false });
+            return Started(jobs.TryStart("reembed", $"Yüzler {rec.Title} ile yeniden hesaplanıyor",
+                scans.ReembedAsync, out var err), err);
+        });
+
+        api.MapPost("/reembed", (ScanService scans, JobRunner jobs) =>
+            Started(jobs.TryStart("reembed", "Yüzler yeniden hesaplanıyor", scans.ReembedAsync, out var err), err));
 
         api.MapGet("/job", (JobRunner jobs) => Results.Ok(jobs.Current));
         api.MapPost("/job/cancel", (JobRunner jobs) => { jobs.Cancel(); return Results.Ok(); });
@@ -67,9 +98,9 @@ public static class Endpoints
             return Results.Ok();
         });
 
-        api.MapPost("/scan", (ScanRequest req, ScanService scans, ModelManager models, JobRunner jobs) =>
+        api.MapPost("/scan", (ScanRequest req, ScanService scans, SettingsService settings, JobRunner jobs) =>
         {
-            if (!models.Ready) return Results.BadRequest(new { error = "Önce yüz tanıma modellerini indir." });
+            if (!ModelManager.IsReady(settings.Recognizer)) return Results.BadRequest(new { error = "Önce yüz tanıma modellerini indir." });
             if (string.IsNullOrWhiteSpace(req.Path) || !Directory.Exists(req.Path.Trim().Trim('"')))
                 return Results.BadRequest(new { error = "Klasör bulunamadı." });
             return Started(jobs.TryStart("scan", "Klasör taranıyor",
